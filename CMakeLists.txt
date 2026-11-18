@@ -75,8 +75,8 @@ endif()
 # 纯 C11 + Java LCG, 不需要 cubiomes(矿井生成不涉及噪声地形)。
 # 提供完整 piece 盒 / 入口盒 / 垂直偏移, 供 geode 需要矿井实际生成时调用。
 #
-# 注意: 见 src/mineshaft_gen/README.md —— 生成层与 Java 参考实现的对拍尚未
-# 通过, 在完成第三方校验前不要把它当权威数据。
+# 注意: 见 src/mineshaft_gen/README.md —— 生成层已与真实 Mojmap
+# MineshaftPieces 逐 piece 对拍通过(9/9 固定 + 50/50 随机)。
 # ---------------------------------------------------------------------------
 option(GEODE_BUILD_MINESHAFT "Build the mineshaft generation module" ON)
 if(GEODE_BUILD_MINESHAFT)

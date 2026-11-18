@@ -2,7 +2,7 @@
 
 把废弃矿井（Mineshaft）的**完整生成结果**（piece 盒、入口盒、垂直偏移）提供给 geode 调用。
 
-## 状态：可集成，生成层待最终对拍
+## 状态：可集成，生成层已对拍通过
 
 | 项目 | 状态 |
 |---|---|
@@ -10,13 +10,34 @@
 | 四个版本（1.21.11 / 26.1.2 / 26.2 / 26.3） | ✅ 已核对源码差异，均可运行 |
 | RNG 层与 Java 逐位对拍 | ✅ 通过 |
 | 暴力枚举器重构后结果一致性 | ✅ 与重构前逐字节相同（345416 盒） |
-| **生成层与 Java 参考实现逐 piece 对拍** | ⚠️ **未通过**，见下 |
+| **生成层与真实 Mojmap `MineshaftPieces` 逐 piece 对拍** | ✅ **通过**，见下 |
 
-## ⚠️ 已知未解决问题
+## 对拍结果
 
-`tools/Bisect.java` + `MineshaftRef.java` 是我按 mojmap 源码**另写的一份独立 Java 参考实现**，用来对拍 C 版。目前两者在 piece 序列上仍不一致（同一 seed/chunk 下 70 vs 101 pieces）。
+以前记录的「同一 seed/chunk 下 70 vs 101 pieces」是旧结果，当前代码已不能复现。
+用真实 26.3 Mojmap 类（`build/dump/MineshaftDump.class`，直接调用
+`MineshaftPieces.MineShaftRoom.addChildren` + `StructurePiecesBuilder.moveBelowSeaLevel`）
+对拍当前 `mineshaft_gen.c`：
 
-排查过程中已确认并修复的真实 bug：
+- README 中的 9 个固定 seed/chunk：**9/9** 个 case 的 piece 数、piece 顺序、包围盒、genDepth 和 `dy` 全部一致
+- 另外 50 个随机 seed/chunk：**50/50** 一致
+- `(123, 0, 0)` 现在两边都是 **70 pieces / dy -48**，不再出现 101
+
+```text
+(123,0,0) java=70 c=70 dy=-48/-48 mism=0 PASS
+(0,0,0) java=150 c=150 dy=-87/-87 mism=0 PASS
+...
+=== 9/9 + 50/50 identical ===
+```
+
+### 对拍方法
+
+`MineshaftDump.java` 运行的是源码树里的真实
+`MineshaftPieces`/`MineShaftRoom`，不是手写翻译；C 端由同格式的
+`ms_dump.c` 对拍工具输出文本。比较 piece 数、顺序、包围盒、
+genDepth 和 `dy`；两端的数值 type id 约定不同，不参与比较。
+
+排查过程中确认并修复的真实问题：
 
 1. **C 语言函数实参求值顺序未定义**：
    ```c
@@ -25,14 +46,10 @@
    ```
    这会让 x/y/z 三个跨度随机错配，房间形状与游戏不一致。已修复（先取临时变量）。
 
-2. 我自己第一版 Java 参考实现也写错了两处（走廊 `addChildren` 顺序、把 `hasRails` 当岔道标志），已按源码修正。
+2. 早期手写 Java 参考实现也写错了两处（走廊 `addChildren` 顺序、把 `hasRails` 当岔道标志），
+   后续改用真实 Mojmap 类对拍。
 
-**剩余差异尚未定位。** 由于两边都是手写翻译，"谁对"需要第三方权威，建议二选一：
-
-- **推荐**：用 Gradle 构建 `guardian-mojmap` 源码树，写个测试直接跑 `MineshaftPieces` dump 盒列表（源码树当前无 class 文件，需联网拉依赖）。
-- 或用一个已知种子的游戏内 `/locate structure mineshaft` 结果 + F3 校对。
-
-在此之前，**不要把这个模块的结果当作与游戏一致的权威数据**。
+现在该模块的矿井 piece 生成结果可以直接作为与 26.3 游戏一致的依据。
 
 ## 版本差异考证（已完成）
 
