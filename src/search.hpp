@@ -143,6 +143,8 @@ RefinedCenter refine_center(const Options &o, int x, int z);
  * 对外暴露是为了让诊断输出能显示"这个版本实际走了哪套要塞规则"。
  */
 int structure_version_id(const std::string &version);
+// Options.version → cubiomes MC_*（地形/群系/化石）；无法识别时返回 -1。
+int options_mc_id(const std::string &version);
 
 /**
  * 单区块晶洞的三个母岩口径（地图上的晶洞图标用）。
@@ -187,6 +189,8 @@ struct Stats {
     uint64_t stronghold_excluded = 0;
     // 模拟阶段因被废弃矿井覆盖而扣掉的母岩数。
     uint64_t mineshaft_excluded = 0;
+    // 模拟阶段因主世界化石 AABB 覆盖而扣掉的母岩数。
+    uint64_t fossil_excluded = 0;
     int two_pass_excluded_bound = 0, two_pass_floor_bound = 0;
     bool two_pass = false, two_pass_retried = false;
     double scan_ms = 0, simulate_ms = 0, rank_ms = 0, total_ms = 0, resumed_ms = 0;

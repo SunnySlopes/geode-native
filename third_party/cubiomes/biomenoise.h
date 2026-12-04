@@ -152,6 +152,7 @@ STRUCT(BiomeTree)
     const uint64_t *nodes;
     uint32_t order;
     uint32_t len;
+    int mc; ///< version that owns this tree; used by 26.4+ distance bias
 };
 
 STRUCT(BlendedNoise)

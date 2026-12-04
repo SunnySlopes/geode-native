@@ -4,6 +4,13 @@
 #include "structures.hpp"
 #include "overwrites.hpp"
 #include "extensions/java263_noise.hpp"
+// cubiomes rng.h 的 lerp 与 C++20 std::lerp 冲突；先改名再引入。
+#define lerp cubiomes_lerp
+#include "rng.h"
+#undef lerp
+#include "noise.h"
+#include "biomes.h"
+#include "generator.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -14,17 +21,13 @@
 #include <unordered_map>
 #include <math.h>
 
-namespace terrain_noise {
-#include "noise.h"
-}
-
-using terrain_noise::PerlinNoise;
-using terrain_noise::Xoroshiro;
-using terrain_noise::xSetSeed;
-using terrain_noise::xNextLong;
-using terrain_noise::xNextInt;
-using terrain_noise::xPerlinInit;
-using terrain_noise::samplePerlin;
+using ::PerlinNoise;
+using ::Xoroshiro;
+using ::xSetSeed;
+using ::xNextLong;
+using ::xNextInt;
+using ::xPerlinInit;
+using ::samplePerlin;
 
 namespace geode {
 enum class Op {
@@ -268,7 +271,13 @@ struct Terrain::Impl {
     Carver carver;
     uint64_t seed;
     int generation;
+    int mc = -1;
     std::unique_ptr<Structures> structures;
+    // 26.4 ice_caves 固体材质：packed_ice 条带计为 geode_invalid。
+    std::unique_ptr<Normal> ice_cave_gradient;
+    Generator biome_gen{};
+    bool biome_ready = false;
+    std::unordered_map<uint64_t, int> biome_cache;
 
     struct Neighbor {
         GeodeShape shape;
@@ -293,10 +302,10 @@ struct Terrain::Impl {
 
     std::unordered_map<uint64_t, SamplingBound> sampling_bounds;
 
-    explicit Impl(uint64_t seed, int generation)
+    explicit Impl(uint64_t seed, int generation, int mc)
         : nodes(uses_118_terrain(generation) ? terrain118_data::nodes : terrain_data::nodes),
           spline_points(uses_118_terrain(generation) ? terrain118_data::points : terrain_data::points),
-          carver(seed), seed(seed), generation(generation), geodes(seed, generation) {
+          carver(seed), seed(seed), generation(generation), mc(mc), geodes(seed, generation) {
         Xoroshiro random;
         xSetSeed(&random, seed);
         uint64_t lo = xNextLong(&random), hi = xNextLong(&random);
@@ -313,7 +322,49 @@ struct Terrain::Impl {
         Xoroshiro br{lo ^ terrain_data::bedrock_hash[0], hi ^ terrain_data::bedrock_hash[1]};
         bedrock_lo = xNextLong(&br);
         bedrock_hi = xNextLong(&br);
+        // ice_cave_gradient：md5("minecraft:ice_cave_gradient")；振幅已按 26.3+
+        // float NormalNoise（valueFactor × octave weight）烘焙。
+        if (mc >= MC_26_4) {
+            static const NoiseSpec ice_spec{
+                -4,
+                {0.8441076874732971, 0.0, 0.21102692186832428},
+                0xafa69286f1ab3bfaULL,
+                0xb54ed9776c68b0b5ULL,
+            };
+            ice_cave_gradient =
+                std::make_unique<Normal>(ice_spec, Xoroshiro{lo ^ ice_spec.lo, hi ^ ice_spec.hi}, true);
+        }
         cache.resize(1 << 18);
+    }
+
+    void ensure_biome() {
+        if (biome_ready || mc < MC_26_4)
+            return;
+        setupGenerator(&biome_gen, mc, 0);
+        applySeed(&biome_gen, DIM_OVERWORLD, seed);
+        biome_ready = true;
+    }
+
+    int biome_at(int x, int y, int z) {
+        ensure_biome();
+        // 群系噪声按 4×4×4 石英格采样；缓存键用石英坐标。
+        int qx = x >> 2, qy = y >> 2, qz = z >> 2;
+        uint64_t key = (uint64_t(uint32_t(qx)) << 42) ^ (uint64_t(uint32_t(qy) & 0x3FF) << 32) ^
+                       uint64_t(uint32_t(qz));
+        auto found = biome_cache.find(key);
+        if (found != biome_cache.end())
+            return found->second;
+        int id = getBiomeAt(&biome_gen, 4, qx, qy, qz);
+        biome_cache.emplace(key, id);
+        return id;
+    }
+
+    // packed_ice 条带（#geode_invalid_blocks）；calcite/stone 不在此列。
+    bool ice_cave_packed_ice(int x, int y, int z) {
+        if (!ice_cave_gradient || biome_at(x, y, z) != ice_caves)
+            return false;
+        float v = float(ice_cave_gradient->sample(double(x), double(y), double(z)));
+        return (v >= -0.5f && v < 0.2f) || (v >= 0.3f && v < 0.5f);
     }
 
     double eval(int id, int x, int y, int z) {
@@ -878,7 +929,8 @@ struct Terrain::Impl {
     }
 };
 
-Terrain::Terrain(uint64_t seed, int generation) : impl_(std::make_unique<Impl>(seed, generation)) {}
+Terrain::Terrain(uint64_t seed, int generation, int mc)
+    : impl_(std::make_unique<Impl>(seed, generation, mc)) {}
 
 Terrain::~Terrain() = default;
 
@@ -921,6 +973,8 @@ bool Terrain::geode_invalid(int x, int y, int z) {
     // 原版 GeodeFeature 的控制点判定：
     //   state.isAir() || state.is(#minecraft:geode_invalid_blocks)
     // geode_invalid_blocks = 基岩 / 水 / 岩浆 / 冰 / 浮冰 / 蓝冰。
+    // 26.4 ice_caves：固体材质由 ice_cave_gradient 条带决定，packed_ice 非法，
+    // calcite/stone/deepslate 仍合法（不可把整群系固体一律作废）。
     if (y < -64 || y >= 320)
         return true;
     // 基岩（含 -64 整层与 -63..-59 锯齿层）属于 invalid_blocks。
@@ -929,8 +983,11 @@ bool Terrain::geode_invalid(int x, int y, int z) {
     // 晶洞之前被岩浆湖填入的流体也算。
     if (overwritten_before(x, y, z))
         return true;
-    // 未被雕刻的固体是合法控制点；空气或含水层流体（水/岩浆）不合法。
-    return !solid(x, y, z);
+    if (!solid(x, y, z))
+        return true;
+    if (impl_->ice_cave_packed_ice(x, y, z))
+        return true;
+    return false;
 }
 
 bool Terrain::bedrock(int x, int y, int z) {

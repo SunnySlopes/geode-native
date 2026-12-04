@@ -402,6 +402,7 @@ int run(int argc, char **argv) {
         // 模拟阶段因被要塞覆盖而扣掉的母岩数（"地下结构顶替"口径）。
         result["stats"]["strongholdExcluded"] = s.stronghold_excluded;
         result["stats"]["mineshaftExcluded"] = s.mineshaft_excluded;
+        result["stats"]["fossilExcluded"] = s.fossil_excluded;
         // 与桌面入口共用最终中心列表和导出函数，生成三份文件；随后
         // 直接输出同一个JSON对象，并保留csv/json兼容键。jsonl模式
         // 在写文件前标记done事件，使文件与标准输出保持一致。

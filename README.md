@@ -89,7 +89,7 @@
 
 - **要塞**：同心环放置 + 原版 `StrongholdPieces` 移植，世界 Y 精确（复现 `moveBelowSeaLevel`，不查地形高度图）。25000 方块外不计算要塞。
 - **矿井**：`random_spread` 逐区块判定，无半径限制；piece 生成层已与真实 Mojmap `MineshaftPieces` 逐 piece 对拍通过（9/9 个固定 seed/chunk + 50/50 个随机样本，pieces/顺序/包围盒/genDepth/dy 全部一致；旧的 70 vs 101 记录已不能复现）。
-- **化石不建模**：反编译源码的 `structure/fossil/*.snbt` 调色板块数据被剥离（全为 air），无法确定实际写入范围，因此既不参与区块最终状态判定，也不从下限中扣除。
+- **化石 AABB 排除（simulate）**：不重建 NBT 写入；在模拟/复核阶段用 cubiomes `isViableOverworldFossil` 得到模板 AABB，与矿井同级从母岩计数中扣除。
 
 结构只能让母岩数变小（排除被顶掉的母岩），不会抬高它。地牢与岩浆湖还没有上移到搜索阶段，只在复核时扣除。详见[加载顺序与写入可见性](docs/说明/加载顺序与写入可见性.md)。
 

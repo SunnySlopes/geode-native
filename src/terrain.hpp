@@ -11,7 +11,8 @@ class Terrain {
     std::unique_ptr<Impl> impl_;
 
   public:
-    explicit Terrain(uint64_t seed, int generation = 1);
+    // mc：cubiomes MC_*；>= MC_26_4 时对 ice_caves 固体采样 ice_cave_gradient 条带。
+    explicit Terrain(uint64_t seed, int generation = 1, int mc = -1);
     ~Terrain();
     double density(int x, int y, int z);
     double raw_density(int x, int y, int z);

@@ -6,6 +6,12 @@
 // 结构覆盖接口用到的版本 id：cubiomes 的 MC_* 与矿井模块的 MS_VERSION_*。
 #include "biomes.h"
 #include "mineshaft_gen.h"
+// cubiomes rng.h 的 lerp 与 C++20 std::lerp 冲突。
+#define lerp cubiomes_lerp
+#include "rng.h"
+#undef lerp
+#include "features/overworld_fossil.h"
+#include "terrainnoise.h"
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -647,7 +653,7 @@ int Options::activity_radius() const {
 }
 
 bool Options::precise_available() const {
-    // A/B/C 精确复核对**全部受支持版本**开放（1.18 ~ 1.21.11、26.1 ~ 26.3）。
+    // A/B/C 精确复核对**全部受支持版本**开放（1.18 ~ 1.21.11、26.1 ~ 26.4）。
     //
     // 早先只对 generation >= 4（1.21.9+）开放，理由是"低版本未逐块校验"。
     // 现在该前提已不成立：
@@ -705,6 +711,7 @@ const std::vector<std::string> &versions() {
         "26.1.2",
         "26.2",
         "26.3",
+        "26.4",
     };
     return values;
 }
@@ -723,12 +730,13 @@ void set_version(Options &o, const std::string &text) {
     bool supported =
         a == 1 && b >= 18 && b <= 21 && c >= 0 && !(b == 18 && c > 2) && !(b == 19 && c > 4) &&
         !(b == 20 && c > 6) && !(b == 21 && c > 11);
-    supported = supported || (a == 26 && ((b == 1 && c >= 0 && c <= 2) || ((b == 2 || b == 3) && c == 0)));
+    supported = supported || (a == 26 && ((b == 1 && c >= 0 && c <= 2) || ((b == 2 || b == 3 || b == 4) && c == 0)));
     if (!in.eof() || !supported)
-        throw std::invalid_argument("Generation profile supports 1.18..1.21.11 and released 26.1..26.3 only");
+        throw std::invalid_argument("Generation profile supports 1.18..1.21.11 and released 26.1..26.4 only");
     o.version = text;
     o.modern = a == 26 || (b == 21 && c >= 5);
     // 1.18/1.18.1保留半格距离和旧含水层接缝；1.19.4起晶洞改用精确倒平方根。
+    // 26.4 与 26.3 同 generation=5（terrain263）；仅多冰洞材质与群系。
     o.generation = a == 26 ? (b >= 3 ? 5 : 4) : b == 18 ? (c < 2 ? -2 : -1) :
                    b == 19 && c < 4 ? -3 : b < 21 ? 0 : c <= 1 ? 1 : c >= 9 ? 4 : 2;
 }
@@ -866,7 +874,7 @@ Center evaluate(const Options &o, int px, int pz) {
     if (px < -30000000 || px >= 30000000 || pz < -30000000 || pz >= 30000000)
         throw std::invalid_argument("Player position outside world");
     Simulator simulator(o.seed, o.generation);
-    auto terrain = o.terrain ? std::make_unique<Terrain>(o.seed, o.generation) : nullptr;
+    auto terrain = o.terrain ? std::make_unique<Terrain>(o.seed, o.generation, options_mc_id(o.version)) : nullptr;
     Center out{px, pz, 0, 0};
     int pcx = floor_div(px, 16), pcz = floor_div(pz, 16), r = o.activity_radius() + 1;
     for (int cz = pcz - r; cz <= pcz + r; ++cz)
@@ -885,7 +893,7 @@ Center evaluate(const Options &o, int px, int pz) {
 }
 
 // structure_cover 用 cubiomes 的版本 id。这里把 Options.version 映射过去；
-// 只覆盖 geode 支持的 1.18..26.3，与 structure_cover 的要塞范围一致。
+// 只覆盖 geode 支持的 1.18..26.4，与 structure_cover 的要塞范围一致。
 // 返回 -1 表示该版本没有可用的结构模型（调用方据此跳过结构排除）。
 int structure_version_id(const std::string &version) {
     int a = 0, b = 0, c = 0;
@@ -899,8 +907,8 @@ int structure_version_id(const std::string &version) {
             return -1;
     }
     if (a == 26) {
-        // 26.1 / 26.2 / 26.3 的要塞布局与 1.21.11 一致（见 stronghold_118/README.md）。
-        return (b >= 1 && b <= 3) ? MC_1_21_11 : -1;
+        // 26.1 / 26.2 / 26.3 / 26.4 的要塞布局与 1.21.11 一致（见 stronghold_118/README.md）。
+        return (b >= 1 && b <= 4) ? MC_1_21_11 : -1;
     }
     if (a != 1)
         return -1;
@@ -915,6 +923,42 @@ int structure_version_id(const std::string &version) {
         case 21:
             if (c <= 4) return MC_1_21_4;
             if (c <= 6) return MC_1_21_6;
+            if (c <= 9) return MC_1_21_9;
+            return MC_1_21_11;
+        default: return -1;
+    }
+}
+
+int options_mc_id(const std::string &version) {
+    int a = 0, b = 0, c = 0;
+    char dot1 = 0;
+    std::istringstream in(version);
+    if (!(in >> a >> dot1 >> b) || dot1 != '.')
+        return -1;
+    if (in.peek() == '.') {
+        in.get();
+        if (!(in >> c))
+            return -1;
+    }
+    if (a == 26) {
+        if (b == 1) return MC_26_1;
+        if (b == 2) return MC_26_2;
+        if (b == 3) return MC_26_3;
+        if (b == 4) return MC_26_4;
+        return -1;
+    }
+    if (a != 1)
+        return -1;
+    switch (b) {
+        case 18: return MC_1_18;
+        case 19: return c <= 2 ? MC_1_19_2 : MC_1_19;
+        case 20: return MC_1_20;
+        case 21:
+            if (c <= 1) return MC_1_21_1;
+            if (c <= 3) return MC_1_21_3;
+            if (c <= 4) return MC_1_21_4;
+            if (c <= 5) return MC_1_21_5;
+            if (c <= 8) return MC_1_21_6;
             if (c <= 9) return MC_1_21_9;
             return MC_1_21_11;
         default: return -1;
@@ -941,7 +985,7 @@ static int msVersionId(const std::string &version) {
     if (a == 26) {
         if (b == 1) return MS_VERSION_26_1_2;
         if (b == 2) return MS_VERSION_26_2;
-        if (b == 3) return MS_VERSION_26_3;
+        if (b == 3 || b == 4) return MS_VERSION_26_3;
         return -1;
     }
     if (a == 1 && b >= 18 && b <= 21)
@@ -959,6 +1003,80 @@ static int msVersionId(const std::string &version) {
 //   crosscheck.py       —— 两者逐 piece 比对
 // 详情见 docs/说明/矿井对拍-执行记录.md。
 static constexpr bool kUseMineshaftCover = true;
+
+// 主世界化石 AABB（煤 + 钻石）。模板尺寸已知，用 cubiomes isViableOverworldFossil
+// 定位置；不读 NBT。平均成本接近 RNG 早退，适合与矿井同级进入 simulate。
+struct FossilAabb {
+    int x0 = 0, y0 = 0, z0 = 0, x1 = -1, y1 = -1, z1 = -1;
+
+    bool covers(int x, int y, int z) const {
+        return x >= x0 && x <= x1 && y >= y0 && y <= y1 && z >= z0 && z <= z1;
+    }
+};
+
+FossilAabb fossil_aabb(const FossilVariant &v) {
+    const int rot = v.rot, sx = v.sx, sy = v.sy, sz = v.sz;
+    const int x0 = (rot == 1 || rot == 2) ? v.pos.x - sx + 1 : v.pos.x;
+    const int z0 = (rot == 2 || rot == 3) ? v.pos.z - sz + 1 : v.pos.z;
+    return {x0, v.pos.y, z0, x0 + sx - 1, v.pos.y + sy - 1, z0 + sz - 1};
+}
+
+struct FossilChunkCache {
+    TerrainNoise tn{};
+    bool tn_ready = false;
+    int mc = -1;
+    uint64_t seed = 0;
+    std::unordered_map<uint64_t, std::vector<FossilAabb>> boxes;
+
+    void reset(int mc_id, uint64_t world_seed) {
+        tn = {};
+        tn_ready = false;
+        mc = mc_id;
+        seed = world_seed;
+        boxes.clear();
+    }
+
+    void ensure_tn() {
+        if (tn_ready || mc < MC_1_18)
+            return;
+        setupTerrainNoise(&tn, mc, 0);
+        initTerrainNoise(&tn, seed, DIM_OVERWORLD);
+        tn_ready = true;
+    }
+
+    const std::vector<FossilAabb> &for_chunk(int cx, int cz) {
+        const uint64_t k = (uint64_t(uint32_t(cx)) << 32) | uint32_t(cz);
+        auto it = boxes.find(k);
+        if (it != boxes.end())
+            return it->second;
+        std::vector<FossilAabb> out;
+        if (mc >= MC_1_18) {
+            ensure_tn();
+            StructureSaltConfig coal{}, diamond{};
+            FossilVariant variant{};
+            if (getOverworldFossilSalt(Coal_Fossil, mc, desert, &coal) &&
+                isViableOverworldFossil(cx, cz, Coal_Fossil, &tn, coal, &variant))
+                out.push_back(fossil_aabb(variant));
+            if (getOverworldFossilSalt(Diamond_Fossil, mc, desert, &diamond) &&
+                isViableOverworldFossil(cx, cz, Diamond_Fossil, &tn, diamond, &variant))
+                out.push_back(fossil_aabb(variant));
+        }
+        return boxes.emplace(k, std::move(out)).first->second;
+    }
+
+    bool covers(int x, int y, int z) {
+        if (mc < MC_1_18)
+            return false;
+        const int cx = floor_div(x, 16), cz = floor_div(z, 16);
+        // 模板最大 13，放置后最多跨入邻块；±1 足够覆盖 AABB。
+        for (int dz = -1; dz <= 1; ++dz)
+            for (int dx = -1; dx <= 1; ++dx)
+                for (const auto &box : for_chunk(cx + dx, cz + dz))
+                    if (box.covers(x, y, z))
+                        return true;
+        return false;
+    }
+};
 
 // 下限有两种口径，两个值都算、都输出，由上层决定怎么展示：
 //
@@ -984,7 +1102,7 @@ ChunkBuddingBounds chunk_budding_bounds(const Options &o, int chunkX, int chunkZ
     std::unique_ptr<Terrain> owned;
     Terrain *terrain = nullptr;
     if (o.terrain) {
-        owned = std::make_unique<Terrain>(o.seed, o.generation);
+        owned = std::make_unique<Terrain>(o.seed, o.generation, options_mc_id(o.version));
         // 地图上要显示"有多少会被顶掉"，因此这里始终启用覆盖模型。
         owned->enable_overwrites(true);
         terrain = owned.get();
@@ -1005,6 +1123,8 @@ ChunkBuddingBounds chunk_budding_bounds(const Options &o, int chunkX, int chunkZ
         ScMineshaft *ms = nullptr;
     };
     std::unordered_map<uint64_t, CoverHandles> coverCache;
+    FossilChunkCache fossilCache;
+    fossilCache.reset(options_mc_id(o.version), o.seed);
     auto chunkKey = [](int cx, int cz) {
         return (static_cast<uint64_t>(static_cast<uint32_t>(cx)) << 32) |
                static_cast<uint32_t>(cz);
@@ -1034,6 +1154,8 @@ ChunkBuddingBounds chunk_budding_bounds(const Options &o, int chunkX, int chunkZ
             if (h.ms && sc_mineshaft_covers(h.ms, b.x, b.y, b.z))
                 return false;
         }
+        if (fossilCache.covers(b.x, b.y, b.z))
+            return false;
         return true;
     };
 
@@ -1071,7 +1193,7 @@ RefinedCenter refine_center(const Options &o, int px, int pz, Terrain *shared) {
     std::unique_ptr<Terrain> owned;
     Terrain *terrain = shared;
     if (!terrain && o.terrain) {
-        owned = std::make_unique<Terrain>(o.seed, o.generation);
+        owned = std::make_unique<Terrain>(o.seed, o.generation, options_mc_id(o.version));
         terrain = owned.get();
     }
     // C：只在 bounded（非 max）复核时启用覆盖模型。
@@ -1110,6 +1232,8 @@ RefinedCenter refine_center(const Options &o, int px, int pz, Terrain *shared) {
         ScMineshaft *ms = nullptr;
     };
     std::unordered_map<uint64_t, CoverHandles> coverCache;
+    FossilChunkCache fossilCache;
+    fossilCache.reset(options_mc_id(o.version), o.seed);
     auto coverFor = [&](int cxx, int czz) -> const CoverHandles & {
         const uint64_t k = chunkKey(cxx, czz);
         auto it = coverCache.find(k);
@@ -1124,14 +1248,14 @@ RefinedCenter refine_center(const Options &o, int px, int pz, Terrain *shared) {
         return coverCache.emplace(k, h).first->second;
     };
     auto struct_covered = [&](const Block &b) {
-        if (!use_structure_cover)
-            return false;
-        const CoverHandles &h = coverFor(floor_div(b.x, 16), floor_div(b.z, 16));
-        if (h.ss && sc_stronghold_covers(h.ss, b.x, b.y, b.z))
-            return true;
-        if (h.ms && sc_mineshaft_covers(h.ms, b.x, b.y, b.z))
-            return true;
-        return false;
+        if (use_structure_cover) {
+            const CoverHandles &h = coverFor(floor_div(b.x, 16), floor_div(b.z, 16));
+            if (h.ss && sc_stronghold_covers(h.ss, b.x, b.y, b.z))
+                return true;
+            if (h.ms && sc_mineshaft_covers(h.ms, b.x, b.y, b.z))
+                return true;
+        }
+        return fossilCache.covers(b.x, b.y, b.z);
     };
     // 下限原始集合与 own 使用完全相同的过滤器。
     auto keep = [&](const Block &b) { return in_view(b) && !covered(b) && !struct_covered(b); };
@@ -1879,7 +2003,7 @@ static Results search_impl(const Options &o, const ProgressFn &progress, const B
     std::vector<std::unique_ptr<Terrain>> terrains(nthreads);
     if (o.terrain)
         for (auto &t : terrains)
-            t = std::make_unique<Terrain>(o.seed, o.generation);
+            t = std::make_unique<Terrain>(o.seed, o.generation, options_mc_id(o.version));
 
     struct Span {
         int z, lo, hi;
@@ -1913,6 +2037,11 @@ static Results search_impl(const Options &o, const ProgressFn &progress, const B
     std::vector<uint64_t> shExcluded(nthreads, 0);
     std::vector<std::unordered_map<uint64_t, ScMineshaft *>> msCover(nthreads);
     std::vector<uint64_t> msExcluded(nthreads, 0);
+    const int fossilMc = options_mc_id(o.version);
+    std::vector<FossilChunkCache> fossilCover(nthreads);
+    std::vector<uint64_t> fossilExcluded(nthreads, 0);
+    for (auto &fc : fossilCover)
+        fc.reset(fossilMc, o.seed);
     parallel(work.size(), nthreads, [&](size_t i, int id) {
         checkpoint();
         if (saved.simulation_done(work_keys[i]))
@@ -1984,6 +2113,10 @@ static Results search_impl(const Options &o, const ProgressFn &progress, const B
                             continue;
                         }
                     }
+                    if (fossilCover[id].covers(p.x, p.y, p.z)) {
+                        ++fossilExcluded[id];
+                        continue;
+                    }
                     ++weights[o.custom() ? key(p.x, p.z) : key(cx, cz)];
                 }
             }
@@ -2015,6 +2148,7 @@ static Results search_impl(const Options &o, const ProgressFn &progress, const B
             if (kv.second) sc_mineshaft_free(kv.second);
         msCover[id].clear();
         out.stats.mineshaft_excluded += msExcluded[id];
+        out.stats.fossil_excluded += fossilExcluded[id];
     }
     Weights weights = std::move(saved.weights), origins = std::move(saved.origins);
     if (saved.enabled()) {

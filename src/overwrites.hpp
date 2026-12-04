@@ -30,10 +30,8 @@ struct OverwriteModelOptions {
     bool lava_lakes = true;
     bool monster_rooms = true;
     bool springs = true;
-    // 化石（fossil_upper 30000 / fossil_lower 30001）**不建模**：
-    // 反编译源码的 structure/fossil/*.snbt 调色板块数据已被剥离（全是 air），
-    // 无法确定它实际写入哪些方块。因此它既不参与"最终是什么"的判定，
-    // 也不从母岩下限中扣除——下限一律按"化石不影响"处理。
+    // 化石：覆盖模型本身仍不重建 NBT 写入；simulate/refine 阶段用 cubiomes
+    // isViableOverworldFossil 的 AABB 从母岩计数中扣除（与矿井同级）。
     bool fossils = false;
     // 覆盖模型需要自己查询地形（heightmap、固体判定），复用调用方的 Terrain 可避免重算。
     bool owns_terrain = true;
